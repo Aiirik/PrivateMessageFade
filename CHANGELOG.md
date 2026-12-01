@@ -1,13 +1,5 @@
 # Changelog
 
-## Unreleased
-
-
-
-### Fixed
-
-
-
 ## v1.3.0 - 01-Dec-2026
 
 ### Added
