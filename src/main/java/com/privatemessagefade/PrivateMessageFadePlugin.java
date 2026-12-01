@@ -4,6 +4,7 @@ import com.google.inject.Provides;
 import java.awt.event.KeyEvent;
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -11,16 +12,19 @@ import java.util.Set;
 import javax.inject.Inject;
 import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
+import net.runelite.api.Constants;
 import net.runelite.api.EnumComposition;
 import net.runelite.api.GameState;
 import net.runelite.api.ScriptID;
 import net.runelite.api.gameval.InterfaceID;
+import net.runelite.api.gameval.VarbitID;
 import net.runelite.api.gameval.VarClientID;
 import net.runelite.api.events.BeforeRender;
 import net.runelite.api.events.ChatMessage;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.GameTick;
 import net.runelite.api.events.MenuOptionClicked;
+import net.runelite.api.events.ScriptPostFired;
 import net.runelite.api.events.ScriptPreFired;
 import net.runelite.api.events.VarClientIntChanged;
 import net.runelite.api.widgets.Widget;
@@ -45,9 +49,13 @@ public class PrivateMessageFadePlugin extends Plugin
 	private static final int CHAT_VIEW_PRIVATE = 3;
 	private static final int SPLIT_CHAT_BUILD_SCRIPT = 89;
 	private static final int PRIVATE_MESSAGE_MENU_SCRIPT = 88;
+	private static final int SPLIT_CHAT_FILTER_SCRIPT = 91;
+	private static final int SPLIT_CHAT_DRAW_SINGLE_LINE_SCRIPT = 199;
+	private static final int SPLIT_CHAT_DRAW_SINGLE_LINE_INT_ARGS = 11;
 	private static final int SPLIT_CHAT_ROWS_ENUM = 580;
 	private static final int WIDGETS_PER_SPLIT_CHAT_ROW = 4;
 	private static final int HIDDEN_OPACITY = 255;
+	private static final long TEMPORARY_NOTICE_LIFETIME_MS = 500L * Constants.CLIENT_TICK_LENGTH;
 
 	private static final Set<ChatMessageType> PRIVATE_MESSAGE_TYPES = EnumSet.of(
 		ChatMessageType.PRIVATECHAT,
@@ -90,8 +98,12 @@ public class PrivateMessageFadePlugin extends Plugin
 	private PrivateMessageFadeWidgetOverlay widgetOverlay;
 
 	private final Map<Widget, Integer> originalWidgetOpacities = new IdentityHashMap<>();
+	private final Map<Widget, Integer> originalFriendNoticeOpacities = new IdentityHashMap<>();
+	private final Map<Integer, Integer> friendNoticeCyclesByRow = new HashMap<>();
 	private long lastActivityMillis;
 	private boolean privateReplyInputOpen;
+	private boolean buildingSplitChat;
+	private Integer pendingFriendNoticeCycle;
 	private int unreadMessageCount;
 	private boolean pendingInitialization;
 	private int lastAppliedOpacity;
@@ -140,6 +152,8 @@ public class PrivateMessageFadePlugin extends Plugin
 	protected void startUp()
 	{
 		unreadMessageCount = 0;
+		buildingSplitChat = false;
+		friendNoticeCyclesByRow.clear();
 		pendingInitialization = true;
 		initializeOnNextLoggedIn = client.getGameState() != GameState.LOGGED_IN;
 		clearKeybindToggleState();
@@ -159,24 +173,13 @@ public class PrivateMessageFadePlugin extends Plugin
 		pendingInitialization = false;
 		initializeOnNextLoggedIn = false;
 		clearKeybindToggleState();
-		clientThread.invokeLater(this::restorePrivateMessageWidgets);
+		clientThread.invokeLater(this::restoreSplitChatWidgets);
 	}
 
 	@Subscribe
 	public void onChatMessage(ChatMessage chatMessage)
 	{
 		final ChatMessageType messageType = chatMessage.getType();
-		if (messageType == ChatMessageType.LOGINLOGOUTNOTIFICATION)
-		{
-			if (config.loginLogoutUnreadAlert()
-				&& !isNotificationsSuppressedByPrivateTab()
-				&& !privateReplyInputOpen)
-			{
-				unreadMessageCount++;
-			}
-			return;
-		}
-
 		if (!isPrivateMessage(messageType))
 		{
 			return;
@@ -233,6 +236,7 @@ public class PrivateMessageFadePlugin extends Plugin
 		if (client.getGameState() == GameState.LOGGED_IN && !pendingInitialization)
 		{
 			applyPrivateMessageOpacity(getPrivateMessageOpacity(System.currentTimeMillis()));
+			applyFriendNoticeFading();
 		}
 	}
 
@@ -241,8 +245,40 @@ public class PrivateMessageFadePlugin extends Plugin
 	{
 		if (event.getScriptId() == SPLIT_CHAT_BUILD_SCRIPT)
 		{
+			buildingSplitChat = true;
+			pendingFriendNoticeCycle = null;
+			friendNoticeCyclesByRow.clear();
 			// The builder can reuse a PM's widgets for a broadcast, countdown, or other notice.
-			restorePrivateMessageWidgets();
+			restoreSplitChatWidgets();
+		}
+		else if (buildingSplitChat && event.getScriptId() == SPLIT_CHAT_FILTER_SCRIPT)
+		{
+			// The split chat filter receives the message type, its original client cycle, and the friend status.
+			final int size = client.getIntStackSize();
+			final int[] stack = client.getIntStack();
+			pendingFriendNoticeCycle = size >= 3 && stack[size - 3] == ChatMessageType.LOGINLOGOUTNOTIFICATION.getType()
+				? stack[size - 2]
+				: null;
+		}
+		else if (buildingSplitChat && event.getScriptId() == SPLIT_CHAT_DRAW_SINGLE_LINE_SCRIPT && pendingFriendNoticeCycle != null)
+		{
+			// Only messages accepted by the client and RuneLite filters reach the row drawing script.
+			final int firstArg = client.getIntStackSize() - SPLIT_CHAT_DRAW_SINGLE_LINE_INT_ARGS;
+			final int[] stack = client.getIntStack();
+			if (firstArg >= 0 && stack[firstArg + 2] == InterfaceID.PmChat.CONTAINER)
+			{
+				friendNoticeCyclesByRow.put(stack[firstArg], pendingFriendNoticeCycle);
+			}
+			pendingFriendNoticeCycle = null;
+		}
+	}
+
+	@Subscribe
+	public void onScriptPostFired(ScriptPostFired event)
+	{
+		if (event.getScriptId() == SPLIT_CHAT_BUILD_SCRIPT)
+		{
+			buildingSplitChat = false;
 		}
 	}
 
@@ -252,7 +288,9 @@ public class PrivateMessageFadePlugin extends Plugin
 		final GameState currentGameState = gameStateChanged.getGameState();
 		if (shouldInitializeOnFutureLoggedIn(currentGameState))
 		{
-			restorePrivateMessageWidgets();
+			buildingSplitChat = false;
+			friendNoticeCyclesByRow.clear();
+			restoreSplitChatWidgets();
 			initializeOnNextLoggedIn = true;
 			return;
 		}
@@ -339,6 +377,28 @@ public class PrivateMessageFadePlugin extends Plugin
 		return shouldShowUnreadIndicator() && config.movableWidgetDisplay() != PrivateMessageFadeConfig.IndicatorDisplayOption.OFF;
 	}
 
+	boolean shouldHideMovableWidgetForFriendNotice()
+	{
+		if (friendNoticeCyclesByRow.isEmpty() || !config.hideWidgetDuringFriendNotices())
+		{
+			return false;
+		}
+
+		final Widget container = client.getWidget(InterfaceID.PmChat.CONTAINER);
+		if (container != null && !container.isHidden())
+		{
+			for (int row : friendNoticeCyclesByRow.keySet())
+			{
+				final Widget text = container.getChild(row * WIDGETS_PER_SPLIT_CHAT_ROW);
+				if (text != null && !text.isHidden())
+				{
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
 	boolean shouldRenderPrivateTabCount()
 	{
 		return config.privateTabDisplay() == PrivateMessageFadeConfig.IndicatorDisplayOption.COUNT && unreadMessageCount > 1;
@@ -371,24 +431,20 @@ public class PrivateMessageFadePlugin extends Plugin
 			return 0;
 		}
 
-		if (config.fadeDelaySeconds() <= 0)
-		{
-			return HIDDEN_OPACITY;
-		}
+		return getFadeOpacity(now - getHideAtMillis(), getFadeDurationMillis());
+	}
 
-		final long fadeElapsedMillis = now - getHideAtMillis();
-		if (fadeElapsedMillis < 0)
+	private static int getFadeOpacity(long elapsedMillis, long fadeDurationMillis)
+	{
+		if (elapsedMillis < 0)
 		{
 			return 0;
 		}
-
-		final long fadeDurationMillis = Math.max(1L, config.fadeDurationSeconds() * 1000L);
-		if (!config.enableFadeEffect() || fadeElapsedMillis >= fadeDurationMillis)
+		if (elapsedMillis >= fadeDurationMillis)
 		{
 			return HIDDEN_OPACITY;
 		}
-
-		return (int) (fadeElapsedMillis * HIDDEN_OPACITY / fadeDurationMillis);
+		return (int) (elapsedMillis * HIDDEN_OPACITY / fadeDurationMillis);
 	}
 
 	private void toggleSplitChat()
@@ -446,40 +502,60 @@ public class PrivateMessageFadePlugin extends Plugin
 
 		for (Map.Entry<Widget, Integer> entry : originalWidgetOpacities.entrySet())
 		{
-			final Widget widget = entry.getKey();
-			final int originalOpacity = entry.getValue();
-			if (opacity == HIDDEN_OPACITY || lastAppliedOpacity == HIDDEN_OPACITY)
-			{
-				widget.setHidden(opacity == HIDDEN_OPACITY);
-			}
-			if (opacity < HIDDEN_OPACITY)
-			{
-				widget.setOpacity(originalOpacity + (HIDDEN_OPACITY - originalOpacity) * opacity / HIDDEN_OPACITY);
-			}
+			applyWidgetFade(entry.getKey(), entry.getValue(), opacity);
 		}
 		lastAppliedOpacity = opacity;
 	}
 
+	private void applyFriendNoticeFading()
+	{
+		if (friendNoticeCyclesByRow.isEmpty())
+		{
+			return;
+		}
+		final Widget container = client.getWidget(InterfaceID.PmChat.CONTAINER);
+		if (container == null || container.isHidden())
+		{
+			return;
+		}
+
+		final int permanent = client.getVarbitValue(VarbitID.LOGINLOGOUT_PERMANENT);
+		final int noticeMode = permanent == 0 ? client.getVarbitValue(VarbitID.LOGINLOGOUT_SETTING) : permanent;
+		final long lifetime = noticeMode == 0 ? TEMPORARY_NOTICE_LIFETIME_MS : Long.MAX_VALUE;
+		final long fadeDuration = Math.min(getFadeDurationMillis(), lifetime);
+		final long fadeAt = Math.min(config.fadeDelaySeconds() * 1000L, lifetime - fadeDuration);
+		final int currentCycle = client.getGameCycle();
+		for (Map.Entry<Integer, Integer> notice : friendNoticeCyclesByRow.entrySet())
+		{
+			final Widget text = container.getChild(notice.getKey() * WIDGETS_PER_SPLIT_CHAT_ROW);
+			if (text == null)
+			{
+				continue;
+			}
+			final long age = (currentCycle - notice.getValue()) * (long) Constants.CLIENT_TICK_LENGTH;
+			final int opacity = getFadeOpacity(age - fadeAt, fadeDuration);
+			final Integer originalOpacity = originalFriendNoticeOpacities.get(text);
+			if (originalOpacity != null)
+			{
+				applyWidgetFade(text, originalOpacity, opacity);
+			}
+			else if (opacity > 0 && !text.isHidden())
+			{
+				final int baseOpacity = text.getOpacity();
+				originalFriendNoticeOpacities.put(text, baseOpacity);
+				applyWidgetFade(text, baseOpacity, opacity);
+			}
+		}
+	}
+
+	private long getFadeDurationMillis()
+	{
+		return config.enableFadeEffect() ? Math.max(1L, config.fadeDurationSeconds() * 1000L) : 0;
+	}
+
 	private boolean isPrivateMessageFullyHidden(long now)
 	{
-		if (config.fadeDelaySeconds() <= 0)
-		{
-			return false;
-		}
-
-		final long hideAtMillis = getHideAtMillis();
-		if (now < hideAtMillis)
-		{
-			return false;
-		}
-
-		if (!config.enableFadeEffect())
-		{
-			return true;
-		}
-
-		final long fadeDurationMillis = Math.max(1L, config.fadeDurationSeconds() * 1000L);
-		return now - hideAtMillis >= fadeDurationMillis;
+		return getFadeOpacity(now - getHideAtMillis(), getFadeDurationMillis()) == HIDDEN_OPACITY;
 	}
 
 	private long getHideAtMillis()
@@ -489,17 +565,33 @@ public class PrivateMessageFadePlugin extends Plugin
 
 	private void restorePrivateMessageWidgets()
 	{
-		for (Map.Entry<Widget, Integer> entry : originalWidgetOpacities.entrySet())
-		{
-			final Widget widget = entry.getKey();
-			if (lastAppliedOpacity == HIDDEN_OPACITY)
-			{
-				widget.setHidden(false);
-			}
-			widget.setOpacity(entry.getValue());
-		}
+		originalWidgetOpacities.forEach((widget, opacity) -> applyWidgetFade(widget, opacity, 0));
 		originalWidgetOpacities.clear();
 		lastAppliedOpacity = 0;
+	}
+
+	private void restoreSplitChatWidgets()
+	{
+		restorePrivateMessageWidgets();
+		originalFriendNoticeOpacities.forEach((widget, opacity) -> applyWidgetFade(widget, opacity, 0));
+		originalFriendNoticeOpacities.clear();
+	}
+
+	private static void applyWidgetFade(Widget widget, int originalOpacity, int opacity)
+	{
+		final boolean hide = opacity == HIDDEN_OPACITY;
+		if (widget.isSelfHidden() != hide)
+		{
+			widget.setHidden(hide);
+		}
+		if (!hide)
+		{
+			final int fadedOpacity = originalOpacity + (HIDDEN_OPACITY - originalOpacity) * opacity / HIDDEN_OPACITY;
+			if (widget.getOpacity() != fadedOpacity)
+			{
+				widget.setOpacity(fadedOpacity);
+			}
+		}
 	}
 
 	private boolean isPrivateReplyInputOpen()

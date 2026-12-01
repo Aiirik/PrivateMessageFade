@@ -18,7 +18,7 @@ import net.runelite.client.ui.overlay.components.TitleComponent;
 public class PrivateMessageFadeWidgetOverlay extends OverlayPanel
 {
 	private static final int TEXT_PADDING = 4;
-	private static final long FADE_IN_DURATION_MS = 300; // Fixed duration for smooth fade-in
+	private static final long FADE_DURATION_MS = 300;
 
 	private final PrivateMessageFadePlugin plugin;
 	private final PrivateMessageFadeConfig config;
@@ -27,11 +27,13 @@ public class PrivateMessageFadeWidgetOverlay extends OverlayPanel
 	private int cachedBoxSize = -1;
 	private boolean cachedBoldText;
 	private float cachedBaseFontSize = -1f;
-	private long fadeInStartTime = -1;
-	private int previousUnreadCount = 0;
+	private long fadeStartTime;
+	private float fadeStartOpacity;
+	private float targetOpacity;
+	private int previousUnreadCount;
 
 	@Inject
-	private PrivateMessageFadeWidgetOverlay(
+	PrivateMessageFadeWidgetOverlay(
 		PrivateMessageFadePlugin plugin,
 		PrivateMessageFadeConfig config,
 		RuneLiteConfig runeLiteConfig)
@@ -49,36 +51,12 @@ public class PrivateMessageFadeWidgetOverlay extends OverlayPanel
 	@Override
 	public Dimension render(Graphics2D graphics)
 	{
-		if (!plugin.shouldShowMovableWidgetIndicator())
+		final int currentUnreadCount = plugin.shouldShowMovableWidgetIndicator() ? plugin.getUnreadCount() : 0;
+		final boolean hideForNotice = currentUnreadCount > 0 && plugin.shouldHideMovableWidgetForFriendNotice();
+		final float opacity = updateOpacity(System.currentTimeMillis(), currentUnreadCount, hideForNotice);
+		if (opacity == 0.0f)
 		{
-			fadeInStartTime = -1;
-			previousUnreadCount = 0;
 			return null;
-		}
-
-		final int currentUnreadCount = plugin.getUnreadCount();
-
-		// Track when unread count first appears or changes - always fade in
-		if (currentUnreadCount != previousUnreadCount)
-		{
-			fadeInStartTime = System.currentTimeMillis();
-			previousUnreadCount = currentUnreadCount;
-		}
-
-		// Calculate fade-in opacity (0.0 to 1.0)
-		float opacity = 1.0f;
-		if (fadeInStartTime >= 0)
-		{
-			final long elapsed = System.currentTimeMillis() - fadeInStartTime;
-			if (elapsed < FADE_IN_DURATION_MS)
-			{
-				opacity = (float) elapsed / FADE_IN_DURATION_MS;
-			}
-			else
-			{
-				fadeInStartTime = -1; // Animation complete
-				opacity = 1.0f;
-			}
 		}
 
 		// Build text with configurable spacing
@@ -105,28 +83,54 @@ public class PrivateMessageFadeWidgetOverlay extends OverlayPanel
 
 		panelComponent.setPreferredSize(new Dimension(preferredWidth, boxSize));
 
+		final Composite originalComposite = graphics.getComposite();
 		try
 		{
-			// Apply opacity via graphics composite during fade-in
-			final Composite originalComposite = graphics.getComposite();
 			if (opacity < 1.0f)
 			{
 				graphics.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, opacity));
 			}
 
-			final Dimension result = super.render(graphics);
-
-			if (opacity < 1.0f)
-			{
-				graphics.setComposite(originalComposite);
-			}
-
-			return result;
+			return super.render(graphics);
 		}
 		finally
 		{
+			graphics.setComposite(originalComposite);
 			graphics.setFont(originalFont);
 		}
+	}
+
+	float updateOpacity(long now, int unreadCount, boolean hideForNotice)
+	{
+		if (unreadCount == 0)
+		{
+			previousUnreadCount = 0;
+			fadeStartOpacity = 0.0f;
+			targetOpacity = 0.0f;
+			return 0.0f;
+		}
+
+		final float nextTarget = hideForNotice ? 0.0f : 1.0f;
+		if (nextTarget != targetOpacity)
+		{
+			fadeStartOpacity = getOpacity(now);
+			fadeStartTime = now;
+			targetOpacity = nextTarget;
+		}
+		else if (!hideForNotice && unreadCount != previousUnreadCount)
+		{
+			fadeStartOpacity = 0.0f;
+			fadeStartTime = now;
+		}
+		previousUnreadCount = unreadCount;
+		return getOpacity(now);
+	}
+
+	private float getOpacity(long now)
+	{
+		final long elapsed = Math.max(0, now - fadeStartTime);
+		final float progress = Math.min(1.0f, (float) elapsed / FADE_DURATION_MS);
+		return fadeStartOpacity + (targetOpacity - fadeStartOpacity) * progress;
 	}
 
 	private Font getWidgetFont(int boxSize)

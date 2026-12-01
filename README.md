@@ -9,11 +9,11 @@ By default, Old School RuneScape keeps split private messages visible until some
 - Hides split player PMs after a configurable period without PM activity
 - Supports either instant hide or gradual fade-out
 - Restores visibility when private messages are received or sent
-- Lets RuneLite display broadcasts, update countdowns, and friend login/logout notices normally
-- Optional unread `!` alerts for friend login/logout notices
+- Shows friend login/logout notices immediately and fades them out individually
+- Lets RuneLite display broadcasts and update countdowns normally
 - Keeps split PMs visible while the private reply input is open
 - Handles existing split PM text when the plugin is enabled mid-session
-- Optional unread-message notifications after split PMs have faded away
+- Optional unread notifications for incoming player PMs after the messages have faded
 - Optional notification on the `Private` chat tab
 - Optional RuneLite-style movable notification widget above the chatbox
 - Separate `Off`, `No count`, and `Count` display modes for both notification styles
@@ -45,24 +45,24 @@ This lets users enable either display, both, or neither.
 ### General settings
 
 - `Display Duration`
-  Number of seconds to wait after the last PM activity before hiding or fading split PMs
+  Number of seconds to wait before hiding or fading split PMs and friend login/logout notices
 - `Enable fade effect`
-  Fades split PMs out gradually instead of hiding them instantly
+  Fades split PMs and friend login/logout notices out gradually
 - `Fade Duration`
   Length of the fade animation in seconds
 - `ESC closes PM window`
   Pressing `Esc` while typing a private message closes that reply input only
 - `Toggle split chat`
   Keybind to show or hide player PMs above the chatbox. Defaults to `Ctrl+V`
-- `Login/logout unread alert`
-  Adds friend login/logout notices to unread `!` indicators when enabled. Off by default
 
-Setting `Display Duration` to `0` starts fading or hiding split PMs immediately after PM activity.
+Setting `Display Duration` to `0` starts fading or hiding split messages immediately. Temporary friend notices fade before the game removes them, which can shorten their display time.
 
 ### Widget notification
 
 - `Widget notification`
   Controls whether the movable RuneLite widget is off, shown without a count, or shown with a count
+- `Hide widget during login/logout notices`
+  Fades out the movable `!` while a friend notice is visible in split chat, then fades it back in if you still have unread messages. On by default
 - `Widget text`
   Text color for the widget
 - `Widget bold`

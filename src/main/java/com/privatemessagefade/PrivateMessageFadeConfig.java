@@ -49,7 +49,7 @@ public interface PrivateMessageFadeConfig extends Config
 		position = 0,
 		keyName = "fadeDelaySeconds",
 		name = "Display Duration",
-		description = "How long (seconds) split private chat stays at full opacity before fading. Set to 0 to start fading immediately.",
+		description = "Seconds before split PMs and friend notices start fading. Temporary friend notices may fade earlier to finish before the game removes them.",
 		section = fadeSettings
 	)
 	default int fadeDelaySeconds()
@@ -61,7 +61,7 @@ public interface PrivateMessageFadeConfig extends Config
 		position = 1,
 		keyName = "enableFadeEffect",
 		name = "Enable fade effect",
-		description = "Gradually fades split private chat instead of hiding it instantly.",
+		description = "Gradually fades split PMs and friend login/logout notices.",
 		section = fadeSettings
 	)
 	default boolean enableFadeEffect()
@@ -104,18 +104,6 @@ public interface PrivateMessageFadeConfig extends Config
 	default Keybind toggleSplitChatKeybind()
 	{
 		return new Keybind(KeyEvent.VK_V, InputEvent.CTRL_DOWN_MASK);
-	}
-
-	@ConfigItem(
-		position = 5,
-		keyName = "loginLogoutUnreadAlert",
-		name = "Login/logout unread alert",
-		description = "Include friend login/logout notices in the unread ! indicators.",
-		section = fadeSettings
-	)
-	default boolean loginLogoutUnreadAlert()
-	{
-		return false;
 	}
 
 	@ConfigItem(
@@ -194,6 +182,18 @@ public interface PrivateMessageFadeConfig extends Config
 	default int widgetCountSpacing()
 	{
 		return 0;
+	}
+
+	@ConfigItem(
+		position = 11,
+		keyName = "hideWidgetDuringFriendNotices",
+		name = "Hide widget during login/logout notices",
+		description = "Fade out the movable ! while a friend login or logout notice is visible in split chat.",
+		section = widgetNotificationSection
+	)
+	default boolean hideWidgetDuringFriendNotices()
+	{
+		return true;
 	}
 
 	@ConfigItem(
