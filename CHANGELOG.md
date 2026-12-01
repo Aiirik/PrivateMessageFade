@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.3.0 - 01-Dec-2026
+
+### Fixed
+
+- Show game and plugin broadcasts immediately, including after all split PMs have faded.
+- Apply fading and the split-chat toggle only to player PMs. Update countdowns and friend login/logout notices follow normal RuneLite display behavior.
+- Keep friend login/logout notices from resetting the PM fade timer. The optional unread alert is still available.
+
 ## v1.2.0 - 22-Oct-2026
 
 ### Added

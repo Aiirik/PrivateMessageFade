@@ -6,9 +6,10 @@ By default, Old School RuneScape keeps split private messages visible until some
 
 ## Features
 
-- Hides split private chat after a configurable period with no PM or friend login/logout activity
+- Hides split player PMs after a configurable period without PM activity
 - Supports either instant hide or gradual fade-out
-- Resets visibility when private messages are received or sent, or when a friend logs in or out
+- Restores visibility when private messages are received or sent
+- Lets RuneLite display broadcasts, update countdowns, and friend login/logout notices normally
 - Optional unread `!` alerts for friend login/logout notices
 - Keeps split PMs visible while the private reply input is open
 - Handles existing split PM text when the plugin is enabled mid-session
@@ -20,7 +21,7 @@ By default, Old School RuneScape keeps split private messages visible until some
 - Optional `Private tab opens split chat` behavior to restore split PM visibility when switching to that tab
 - Optional `Keep split chat open` behavior to prevent fading while the `Private` tab is selected
 - Optional `ESC closes PM window` behavior while typing a private reply
-- Optional keybind to open or close split private chat above the chatbox
+- Optional keybind to show or hide player PMs above the chatbox
 
 ## Notification Modes
 
@@ -52,9 +53,9 @@ This lets users enable either display, both, or neither.
 - `ESC closes PM window`
   Pressing `Esc` while typing a private message closes that reply input only
 - `Toggle split chat`
-  Keybind to open or close the split private chat window above the chatbox. Defaults to `Ctrl+V`
+  Keybind to show or hide player PMs above the chatbox. Defaults to `Ctrl+V`
 - `Login/logout unread alert`
-  Adds friend login/logout notices to unread `!` indicators when enabled. Off by default; notices still reveal split chat and reset its fade timer
+  Adds friend login/logout notices to unread `!` indicators when enabled. Off by default
 
 Setting `Display Duration` to `0` starts fading or hiding split PMs immediately after PM activity.
 
@@ -94,8 +95,7 @@ Setting `Display Duration` to `0` starts fading or hiding split PMs immediately 
 
 ## Behavior
 
-- Incoming private messages and friend login/logout notices reset the split-chat inactivity timer
-- Outgoing private messages reset the split-PM inactivity timer
+- Incoming and outgoing private messages reset the split-PM inactivity timer
 - Opening the private reply input restores split PM visibility
 - While the private reply input is open, split PMs remain visible
 - The split PM keybind can reopen faded private chat without switching chat tabs, then close it again

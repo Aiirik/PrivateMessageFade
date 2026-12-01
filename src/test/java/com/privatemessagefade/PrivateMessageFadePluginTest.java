@@ -1,11 +1,17 @@
 package com.privatemessagefade;
 
-import java.lang.reflect.Proxy;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
+import net.runelite.api.EnumComposition;
+import net.runelite.api.GameState;
+import net.runelite.api.events.BeforeRender;
 import net.runelite.api.events.ChatMessage;
-import net.runelite.api.gameval.InterfaceID;
+import net.runelite.api.events.ScriptPreFired;
+import net.runelite.api.gameval.InterfaceID.PmChat;
 import net.runelite.api.widgets.Widget;
 import net.runelite.client.RuneLite;
 import net.runelite.client.externalplugins.ExternalPluginManager;
@@ -24,161 +30,263 @@ public class PrivateMessageFadePluginTest
 	}
 
 	@Test
-	public void fadesPrivateMessagesAndLoginNoticesButPreservesCountdowns()
+	public void onlyPlayerPmWidgetsFadeThenHide() throws Exception
 	{
-		final TestWidget message = new TestWidget("To Alice: Hello");
-		final TestWidget notice = new TestWidget("Alice has logged in.");
-		final TestWidget countdown = new TestWidget("System update in: 5:00");
-		final TestWidget container = new TestWidget("", message, notice, countdown);
+		final SplitChat chat = new SplitChat();
+		final TestWidget broadcast = chat.addRow(0, 2064, "An event is starting soon!");
+		final TestWidget countdown = chat.addRow(1, null, "System update in: 5:00");
+		final TestWidget notice = chat.addRow(2, null, "Alice has logged in.");
+		final TestWidget pmPrefix = chat.addRow(3, 88, "To Alice:");
+		final TestWidget pmBody = chat.addText(13, "I saw the system update in chat");
+		final TestWidget emptyRow = chat.addText(16, "");
+		emptyRow.hidden = true;
+		broadcast.opacity = 37;
+		pmBody.opacity = 21;
 
-		assertTrue(PrivateMessageFadePlugin.hasVisiblePrivateMessageWidget(container.widget));
-		PrivateMessageFadePlugin.applyOpacityToPrivateMessageWidgets(container.widget, 180);
-		PrivateMessageFadePlugin.setPrivateMessageWidgetsHidden(container.widget, true);
+		final PrivateMessageFadePlugin plugin = chat.createPlugin(false);
+		setField(plugin, "lastActivityMillis", System.currentTimeMillis() - 15_000);
+		plugin.onBeforeRender(new BeforeRender());
 
-		assertEquals(180, message.opacity);
-		assertTrue(message.hidden);
-		assertEquals(180, notice.opacity);
-		assertTrue(notice.hidden);
-		assertEquals(0, countdown.opacity);
+		assertFalse(pmPrefix.hidden);
+		assertTrue(pmPrefix.opacity > 0);
+		assertFalse(pmBody.hidden);
+		assertTrue(pmBody.opacity > 21);
+
+		setField(plugin, "lastActivityMillis", 0L);
+		plugin.onBeforeRender(new BeforeRender());
+
+		assertTrue(pmPrefix.hidden);
+		assertTrue(pmBody.hidden);
+		assertTrue(chat.rows[3].hidden);
+		assertFalse(broadcast.hidden);
+		assertEquals(37, broadcast.opacity);
 		assertFalse(countdown.hidden);
-	}
-
-	@Test
-	public void fadesMessageBesideLoginNoticeInSameRow()
-	{
-		final TestWidget message = new TestWidget("To Alice: Hello");
-		final TestWidget notice = new TestWidget("Alice has logged in.");
-		final TestWidget row = new TestWidget("", message, notice);
-		final TestWidget container = new TestWidget("", row);
-
-		PrivateMessageFadePlugin.applyOpacityToPrivateMessageWidgets(container.widget, 255);
-		PrivateMessageFadePlugin.setPrivateMessageWidgetsHidden(container.widget, true);
-
-		assertEquals(255, message.opacity);
-		assertTrue(message.hidden);
-		assertEquals(255, notice.opacity);
-		assertTrue(notice.hidden);
-	}
-
-	@Test
-	public void loginNoticeRestoresSplitChatAndResetsTimer() throws Exception
-	{
-		final TestWidget notice = new TestWidget("Alice has logged out.");
-		final TestWidget container = new TestWidget("", notice);
-		PrivateMessageFadePlugin.applyOpacityToPrivateMessageWidgets(container.widget, 255);
-		PrivateMessageFadePlugin.setPrivateMessageWidgetsHidden(container.widget, true);
-
-		final Client client = (Client) Proxy.newProxyInstance(Client.class.getClassLoader(), new Class<?>[]{Client.class},
-			(proxy, method, args) ->
-			{
-				if (method.getName().equals("getWidget") && args.length == 2
-					&& args[0].equals(InterfaceID.PM_CHAT) && args[1].equals(0))
-				{
-					return container.widget;
-				}
-				throw new UnsupportedOperationException(method.getName());
-			});
-		final PrivateMessageFadePlugin plugin = new PrivateMessageFadePlugin();
-		final Field clientField = PrivateMessageFadePlugin.class.getDeclaredField("client");
-		clientField.setAccessible(true);
-		clientField.set(plugin, client);
-		setLoginLogoutAlert(plugin, false);
-		final ChatMessage loginMessage = new ChatMessage();
-		loginMessage.setType(ChatMessageType.LOGINLOGOUTNOTIFICATION);
-
-		final long before = System.currentTimeMillis();
-		plugin.onChatMessage(loginMessage);
-		final Field activityField = PrivateMessageFadePlugin.class.getDeclaredField("lastActivityMillis");
-		activityField.setAccessible(true);
-		assertTrue(activityField.getLong(plugin) >= before);
-		assertEquals(0, notice.opacity);
+		assertEquals(0, countdown.opacity);
 		assertFalse(notice.hidden);
+		assertEquals(0, notice.opacity);
+		assertTrue(emptyRow.hidden);
+		assertFalse(chat.container.hidden);
+	}
+
+	@Test
+	public void broadcastCanReuseFadedPmWidgets() throws Exception
+	{
+		final SplitChat chat = new SplitChat();
+		final TestWidget prefix = chat.addRow(0, 88, "From Alice:");
+		final TestWidget body = chat.addText(1, "Hello");
+		prefix.opacity = 24;
+		final PrivateMessageFadePlugin plugin = chat.createPlugin(false);
+
+		setField(plugin, "lastActivityMillis", System.currentTimeMillis() - 15_000);
+		plugin.onBeforeRender(new BeforeRender());
+		assertTrue(prefix.opacity > 24);
+		setField(plugin, "lastActivityMillis", 0L);
+		plugin.onBeforeRender(new BeforeRender());
+		assertTrue(prefix.hidden);
+		assertTrue(body.hidden);
+
+		plugin.onChatMessage(message(ChatMessageType.BROADCAST));
+		plugin.onScriptPreFired(new ScriptPreFired(89));
+		assertFalse(chat.rows[0].hidden);
+		assertFalse(prefix.hidden);
+		assertEquals(24, prefix.opacity);
+		assertFalse(body.hidden);
+
+		// The client reuses the first child as broadcast text and hides the old second child.
+		chat.rows[0].menuScript = 2064;
+		prefix.text = "A broadcast from a plugin";
+		body.hidden = true;
+		plugin.onBeforeRender(new BeforeRender());
+
+		assertFalse(prefix.hidden);
+		assertEquals(24, prefix.opacity);
+		assertTrue(body.hidden);
+	}
+
+	@Test
+	public void broadcastArrivingAfterAnEmptyRebuildIsVisible() throws Exception
+	{
+		final SplitChat chat = new SplitChat();
+		final TestWidget slot = chat.addText(0, "");
+		slot.hidden = true;
+		final PrivateMessageFadePlugin plugin = chat.createPlugin(false);
+		plugin.onBeforeRender(new BeforeRender());
+
+		plugin.onChatMessage(message(ChatMessageType.BROADCAST));
+		plugin.onScriptPreFired(new ScriptPreFired(89));
+		chat.rows[0].menuScript = 2064;
+		slot.text = "A game broadcast";
+		slot.hidden = false;
+		plugin.onBeforeRender(new BeforeRender());
+
+		assertFalse(slot.hidden);
+		assertEquals(0, slot.opacity);
 		assertEquals(0, plugin.getUnreadCount());
 	}
 
 	@Test
-	public void loginLogoutUnreadAlertIsOptionalAndDoesNotAffectPrivateMessages() throws Exception
+	public void loginLogoutUnreadAlertIsOptionalAndDoesNotResetThePmTimer() throws Exception
 	{
-		final Client client = (Client) Proxy.newProxyInstance(Client.class.getClassLoader(), new Class<?>[]{Client.class},
-			(proxy, method, args) ->
-			{
-				if (method.getName().equals("getWidget"))
-				{
-					return null;
-				}
-				throw new UnsupportedOperationException(method.getName());
-			});
-		final PrivateMessageFadePlugin plugin = new PrivateMessageFadePlugin();
-		final Field clientField = PrivateMessageFadePlugin.class.getDeclaredField("client");
-		clientField.setAccessible(true);
-		clientField.set(plugin, client);
-		final ChatMessage notice = new ChatMessage();
-		notice.setType(ChatMessageType.LOGINLOGOUTNOTIFICATION);
+		final SplitChat chat = new SplitChat();
+		final TestWidget oldPm = chat.addRow(0, 88, "From Alice:");
+		final PrivateMessageFadePlugin plugin = chat.createPlugin(false);
 
-		setLoginLogoutAlert(plugin, false);
-		plugin.onChatMessage(notice);
+		plugin.onChatMessage(message(ChatMessageType.LOGINLOGOUTNOTIFICATION));
+		plugin.onBeforeRender(new BeforeRender());
 		assertEquals(0, plugin.getUnreadCount());
-		assertFalse(plugin.shouldShowUnreadIndicator());
+		assertTrue(oldPm.hidden);
 
-		setLoginLogoutAlert(plugin, true);
-		plugin.onChatMessage(notice);
+		setField(plugin, "config", config(true));
+		plugin.onChatMessage(message(ChatMessageType.LOGINLOGOUTNOTIFICATION));
+		plugin.onBeforeRender(new BeforeRender());
 		assertEquals(1, plugin.getUnreadCount());
-		final Field activityField = PrivateMessageFadePlugin.class.getDeclaredField("lastActivityMillis");
-		activityField.setAccessible(true);
-		activityField.setLong(plugin, System.currentTimeMillis() - 60_000);
 		assertTrue(plugin.shouldShowUnreadIndicator());
+		assertTrue(oldPm.hidden);
 
-		final ChatMessage privateMessage = new ChatMessage();
-		privateMessage.setType(ChatMessageType.PRIVATECHAT);
-		plugin.onChatMessage(privateMessage);
+		plugin.onChatMessage(message(ChatMessageType.PRIVATECHAT));
+		plugin.onBeforeRender(new BeforeRender());
 		assertEquals(2, plugin.getUnreadCount());
+		assertFalse(plugin.shouldShowUnreadIndicator());
+		assertFalse(oldPm.hidden);
+
+		plugin.onChatMessage(message(ChatMessageType.PRIVATECHATOUT));
+		assertEquals(0, plugin.getUnreadCount());
 	}
 
-	private static void setLoginLogoutAlert(PrivateMessageFadePlugin plugin, boolean enabled) throws Exception
+	@Test
+	public void manualToggleOnlyHidesPlayerPms() throws Exception
 	{
-		final Field configField = PrivateMessageFadePlugin.class.getDeclaredField("config");
-		configField.setAccessible(true);
-		configField.set(plugin, new PrivateMessageFadeConfig()
+		final SplitChat chat = new SplitChat();
+		final TestWidget broadcast = chat.addRow(0, 2064, "An event is starting soon!");
+		final TestWidget pm = chat.addRow(1, 88, "From Alice:");
+		final PrivateMessageFadePlugin plugin = chat.createPlugin(false);
+		final Method toggle = PrivateMessageFadePlugin.class.getDeclaredMethod("toggleSplitChat");
+		toggle.setAccessible(true);
+
+		toggle.invoke(plugin);
+		assertTrue(pm.hidden);
+		assertFalse(broadcast.hidden);
+
+		toggle.invoke(plugin);
+		assertFalse(pm.hidden);
+		assertFalse(broadcast.hidden);
+	}
+
+	private static ChatMessage message(ChatMessageType type)
+	{
+		final ChatMessage message = new ChatMessage();
+		message.setType(type);
+		return message;
+	}
+
+	private static PrivateMessageFadeConfig config(boolean loginLogoutAlert)
+	{
+		return new PrivateMessageFadeConfig()
 		{
 			@Override
 			public boolean loginLogoutUnreadAlert()
 			{
-				return enabled;
+				return loginLogoutAlert;
 			}
-		});
+
+			@Override
+			public int fadeDurationSeconds()
+			{
+				return 20;
+			}
+		};
+	}
+
+	private static void setField(PrivateMessageFadePlugin plugin, String name, Object value) throws Exception
+	{
+		final Field field = PrivateMessageFadePlugin.class.getDeclaredField(name);
+		field.setAccessible(true);
+		field.set(plugin, value);
+	}
+
+	private static <T> T proxy(Class<T> type, InvocationHandler handler)
+	{
+		return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, handler));
+	}
+
+	private static final class SplitChat
+	{
+		private final TestWidget[] rows = {new TestWidget(), new TestWidget(), new TestWidget(), new TestWidget(), new TestWidget()};
+		private final TestWidget container = new TestWidget(new TestWidget[20]);
+
+		private TestWidget addRow(int index, Integer menuScript, String text)
+		{
+			rows[index].menuScript = menuScript;
+			return addText(index * 4, text);
+		}
+
+		private TestWidget addText(int childIndex, String text)
+		{
+			final TestWidget child = new TestWidget();
+			child.text = text;
+			container.children[childIndex] = child;
+			return child;
+		}
+
+		private PrivateMessageFadePlugin createPlugin(boolean loginLogoutAlert) throws Exception
+		{
+			final EnumComposition rowEnum = proxy(EnumComposition.class, (proxy, method, args) ->
+			{
+				switch (method.getName())
+				{
+					case "size": return rows.length;
+					case "getIntValue": return PmChat.PM1 + (int) args[0];
+					default: throw new UnsupportedOperationException(method.getName());
+				}
+			});
+			final Client client = proxy(Client.class, (proxy, method, args) ->
+			{
+				switch (method.getName())
+				{
+					case "getGameState": return GameState.LOGGED_IN;
+					case "getVarcIntValue": return 0;
+					case "getEnum": return rowEnum;
+					case "getWidget":
+						final int id = (int) args[0];
+						return id == PmChat.CONTAINER ? container.widget : rows[id - PmChat.PM1].widget;
+					default: throw new UnsupportedOperationException(method.getName());
+				}
+			});
+			final PrivateMessageFadePlugin plugin = new PrivateMessageFadePlugin();
+			setField(plugin, "client", client);
+			setField(plugin, "config", config(loginLogoutAlert));
+			return plugin;
+		}
 	}
 
 	private static final class TestWidget
 	{
 		private final Widget widget;
-		private final String text;
-		private final Widget[] children;
+		private final TestWidget[] children;
+		private Integer menuScript;
+		private String text;
 		private int opacity;
 		private boolean hidden;
 
-		private TestWidget(String text, TestWidget... children)
+		private TestWidget(TestWidget... children)
 		{
-			this.text = text;
-			this.children = new Widget[children.length];
-			for (int i = 0; i < children.length; i++)
+			this.children = children;
+			widget = proxy(Widget.class, (proxy, method, args) ->
 			{
-				this.children[i] = children[i].widget;
-			}
-			widget = (Widget) Proxy.newProxyInstance(Widget.class.getClassLoader(), new Class<?>[]{Widget.class},
-				(proxy, method, args) ->
+				switch (method.getName())
 				{
-					switch (method.getName())
-					{
-						case "getText": return this.text;
-						case "isHidden": return hidden;
-						case "setHidden": hidden = (boolean) args[0]; return null;
-						case "setOpacity": opacity = (int) args[0]; return proxy;
-						case "getDynamicChildren": return this.children;
-						case "getStaticChildren":
-						case "getNestedChildren": return null;
-						default: throw new UnsupportedOperationException(method.getName());
-					}
-				});
+					case "getText": return text;
+					case "getChild":
+						final TestWidget child = children[(int) args[0]];
+						return child == null ? null : child.widget;
+					case "getOnOpListener": return menuScript == null ? null : new Object[]{menuScript};
+					case "isHidden": return hidden;
+					case "setHidden": hidden = (boolean) args[0]; return proxy;
+					case "getOpacity": return opacity;
+					case "setOpacity": opacity = (int) args[0]; return proxy;
+					default: throw new UnsupportedOperationException(method.getName());
+				}
+			});
 		}
 	}
 }

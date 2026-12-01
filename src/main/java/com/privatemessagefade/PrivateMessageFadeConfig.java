@@ -98,7 +98,7 @@ public interface PrivateMessageFadeConfig extends Config
 		position = 4,
 		keyName = "toggleSplitChatKeybind",
 		name = "Toggle split chat",
-		description = "Keybind to open or close the split private chat window above the chatbox.",
+		description = "Keybind to show or hide player PMs above the chatbox.",
 		section = fadeSettings
 	)
 	default Keybind toggleSplitChatKeybind()
@@ -110,7 +110,7 @@ public interface PrivateMessageFadeConfig extends Config
 		position = 5,
 		keyName = "loginLogoutUnreadAlert",
 		name = "Login/logout unread alert",
-		description = "Include friend login/logout notices in the unread ! indicators. Notices still appear in split chat when disabled.",
+		description = "Include friend login/logout notices in the unread ! indicators.",
 		section = fadeSettings
 	)
 	default boolean loginLogoutUnreadAlert()

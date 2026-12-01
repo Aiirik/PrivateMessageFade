@@ -2,12 +2,16 @@ package com.privatemessagefade;
 
 import com.google.inject.Provides;
 import java.awt.event.KeyEvent;
+import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
-import java.util.function.Consumer;
 import javax.inject.Inject;
 import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
+import net.runelite.api.EnumComposition;
 import net.runelite.api.GameState;
 import net.runelite.api.ScriptID;
 import net.runelite.api.gameval.InterfaceID;
@@ -17,6 +21,7 @@ import net.runelite.api.events.ChatMessage;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.GameTick;
 import net.runelite.api.events.MenuOptionClicked;
+import net.runelite.api.events.ScriptPreFired;
 import net.runelite.api.events.VarClientIntChanged;
 import net.runelite.api.widgets.Widget;
 import net.runelite.api.vars.InputType;
@@ -32,12 +37,17 @@ import net.runelite.client.ui.overlay.OverlayManager;
 
 @PluginDescriptor(
 	name = "Private Message Fade",
-	description = "Hides split private chat after a configurable idle delay",
+	description = "Hides split private messages after a configurable idle delay",
 	tags = {"private", "pm", "chat", "split"}
 )
 public class PrivateMessageFadePlugin extends Plugin
 {
 	private static final int CHAT_VIEW_PRIVATE = 3;
+	private static final int SPLIT_CHAT_BUILD_SCRIPT = 89;
+	private static final int PRIVATE_MESSAGE_MENU_SCRIPT = 88;
+	private static final int SPLIT_CHAT_ROWS_ENUM = 580;
+	private static final int WIDGETS_PER_SPLIT_CHAT_ROW = 4;
+	private static final int HIDDEN_OPACITY = 255;
 
 	private static final Set<ChatMessageType> PRIVATE_MESSAGE_TYPES = EnumSet.of(
 		ChatMessageType.PRIVATECHAT,
@@ -79,11 +89,12 @@ public class PrivateMessageFadePlugin extends Plugin
 	@Inject
 	private PrivateMessageFadeWidgetOverlay widgetOverlay;
 
+	private final Map<Widget, Integer> originalWidgetOpacities = new IdentityHashMap<>();
 	private long lastActivityMillis;
 	private boolean privateReplyInputOpen;
 	private int unreadMessageCount;
 	private boolean pendingInitialization;
-	private int lastAppliedOpacity = -1;
+	private int lastAppliedOpacity;
 	private boolean initializeOnNextLoggedIn;
 	private boolean splitChatPinnedOpenByKeybind;
 	private boolean splitChatManuallyHiddenByKeybind;
@@ -148,7 +159,7 @@ public class PrivateMessageFadePlugin extends Plugin
 		pendingInitialization = false;
 		initializeOnNextLoggedIn = false;
 		clearKeybindToggleState();
-		clientThread.invokeLater((Runnable) this::restoreWidget);
+		clientThread.invokeLater(this::restorePrivateMessageWidgets);
 	}
 
 	@Subscribe
@@ -163,7 +174,6 @@ public class PrivateMessageFadePlugin extends Plugin
 			{
 				unreadMessageCount++;
 			}
-			resetActivity();
 			return;
 		}
 
@@ -202,7 +212,7 @@ public class PrivateMessageFadePlugin extends Plugin
 		if (pendingInitialization)
 		{
 			privateReplyInputOpen = isPrivateReplyInputOpen();
-			initializeActivityState();
+			lastActivityMillis = System.currentTimeMillis();
 			pendingInitialization = false;
 		}
 
@@ -211,28 +221,29 @@ public class PrivateMessageFadePlugin extends Plugin
 			clearUnreadMessages();
 		}
 
-		if (privateReplyInputOpen)
-		{
-			restoreWidget();
-			return;
-		}
-
 		if (shouldKeepSplitChatOpenOnPrivateTab())
 		{
 			lastActivityMillis = System.currentTimeMillis();
-			restoreWidget();
 		}
 	}
 
 	@Subscribe
 	public void onBeforeRender(BeforeRender beforeRender)
 	{
-		if (client.getGameState() != GameState.LOGGED_IN || privateReplyInputOpen)
+		if (client.getGameState() == GameState.LOGGED_IN && !pendingInitialization)
 		{
-			return;
+			applyPrivateMessageOpacity(getPrivateMessageOpacity(System.currentTimeMillis()));
 		}
+	}
 
-		applyPrivateMessageState();
+	@Subscribe
+	public void onScriptPreFired(ScriptPreFired event)
+	{
+		if (event.getScriptId() == SPLIT_CHAT_BUILD_SCRIPT)
+		{
+			// The builder can reuse a PM's widgets for a broadcast, countdown, or other notice.
+			restorePrivateMessageWidgets();
+		}
 	}
 
 	@Subscribe
@@ -241,6 +252,7 @@ public class PrivateMessageFadePlugin extends Plugin
 		final GameState currentGameState = gameStateChanged.getGameState();
 		if (shouldInitializeOnFutureLoggedIn(currentGameState))
 		{
+			restorePrivateMessageWidgets();
 			initializeOnNextLoggedIn = true;
 			return;
 		}
@@ -306,21 +318,7 @@ public class PrivateMessageFadePlugin extends Plugin
 	{
 		clearKeybindToggleState();
 		lastActivityMillis = System.currentTimeMillis();
-		restoreWidget();
-	}
-
-	private void initializeActivityState()
-	{
-		restoreWidget();
-
-		if (!privateReplyInputOpen && hasExistingPrivateMessages())
-		{
-			final long now = System.currentTimeMillis();
-			lastActivityMillis = now;
-			return;
-		}
-
-		lastActivityMillis = System.currentTimeMillis();
+		restorePrivateMessageWidgets();
 	}
 
 	boolean shouldShowUnreadIndicator()
@@ -356,73 +354,41 @@ public class PrivateMessageFadePlugin extends Plugin
 		return unreadMessageCount;
 	}
 
-	private void applyPrivateMessageState()
+	private int getPrivateMessageOpacity(long now)
 	{
-		final Widget privateChatWidget = client.getWidget(InterfaceID.PM_CHAT, 0);
-		if (privateChatWidget == null)
+		if (privateReplyInputOpen)
 		{
-			return;
+			return 0;
 		}
 
 		if (splitChatManuallyHiddenByKeybind)
 		{
-			applyOpacityIfChanged(privateChatWidget, 255);
-			privateChatWidget.setHidden(false);
-			setPrivateMessageWidgetsHidden(privateChatWidget, true);
-			return;
+			return HIDDEN_OPACITY;
 		}
 
-		if (splitChatPinnedOpenByKeybind)
+		if (splitChatPinnedOpenByKeybind || shouldKeepSplitChatOpenOnPrivateTab())
 		{
-			applyOpacityIfChanged(privateChatWidget, 0);
-			privateChatWidget.setHidden(false);
-			setPrivateMessageWidgetsHidden(privateChatWidget, false);
-			return;
+			return 0;
 		}
 
-		final int fadeDelaySeconds = config.fadeDelaySeconds();
-		if (fadeDelaySeconds <= 0)
+		if (config.fadeDelaySeconds() <= 0)
 		{
-			applyOpacityIfChanged(privateChatWidget, 0);
-			privateChatWidget.setHidden(false);
-			setPrivateMessageWidgetsHidden(privateChatWidget, true);
-			return;
+			return HIDDEN_OPACITY;
 		}
 
-		final long now = System.currentTimeMillis();
-		final long hideAtMillis = getHideAtMillis();
-		if (now < hideAtMillis)
+		final long fadeElapsedMillis = now - getHideAtMillis();
+		if (fadeElapsedMillis < 0)
 		{
-			applyOpacityIfChanged(privateChatWidget, 0);
-			privateChatWidget.setHidden(false);
-			setPrivateMessageWidgetsHidden(privateChatWidget, false);
-			return;
+			return 0;
 		}
-
-		if (!config.enableFadeEffect())
-		{
-			applyOpacityIfChanged(privateChatWidget, 255);
-			privateChatWidget.setHidden(false);
-			setPrivateMessageWidgetsHidden(privateChatWidget, true);
-			return;
-		}
-
-		privateChatWidget.setHidden(false);
-		setPrivateMessageWidgetsHidden(privateChatWidget, false);
 
 		final long fadeDurationMillis = Math.max(1L, config.fadeDurationSeconds() * 1000L);
-		final long fadeElapsedMillis = now - hideAtMillis;
-		if (fadeElapsedMillis >= fadeDurationMillis)
+		if (!config.enableFadeEffect() || fadeElapsedMillis >= fadeDurationMillis)
 		{
-			applyOpacityIfChanged(privateChatWidget, 255);
-			setPrivateMessageWidgetsHidden(privateChatWidget, true);
-			return;
+			return HIDDEN_OPACITY;
 		}
 
-		final float alphaProgress = (float) fadeElapsedMillis / fadeDurationMillis;
-		final float clampedAlpha = Math.max(0.0f, Math.min(1.0f, alphaProgress));
-		final int opacity = Math.round(clampedAlpha * 255f);
-		applyOpacityIfChanged(privateChatWidget, opacity);
+		return (int) (fadeElapsedMillis * HIDDEN_OPACITY / fadeDurationMillis);
 	}
 
 	private void toggleSplitChat()
@@ -432,36 +398,66 @@ public class PrivateMessageFadePlugin extends Plugin
 			return;
 		}
 
-		final Widget privateChatWidget = client.getWidget(InterfaceID.PM_CHAT, 0);
-		if (privateChatWidget == null)
+		final Widget container = client.getWidget(InterfaceID.PmChat.CONTAINER);
+		if (container == null)
 		{
 			return;
 		}
 
-		if (isSplitChatVisible(privateChatWidget))
+		if (splitChatPinnedOpenByKeybind || !getVisiblePrivateMessageWidgets(container).isEmpty())
 		{
 			splitChatPinnedOpenByKeybind = false;
 			splitChatManuallyHiddenByKeybind = true;
-			applyOpacityIfChanged(privateChatWidget, 255);
-			privateChatWidget.setHidden(false);
-			setPrivateMessageWidgetsHidden(privateChatWidget, true);
+			applyPrivateMessageOpacity(HIDDEN_OPACITY);
 			return;
 		}
 
 		splitChatPinnedOpenByKeybind = true;
 		splitChatManuallyHiddenByKeybind = false;
 		clearUnreadMessages();
-		restoreWidget(privateChatWidget);
-		lastAppliedOpacity = 0;
+		restorePrivateMessageWidgets();
 	}
 
-	private void applyOpacityIfChanged(Widget widget, int opacity)
+	private void applyPrivateMessageOpacity(int opacity)
 	{
-		if (opacity != lastAppliedOpacity)
+		if (opacity == lastAppliedOpacity)
 		{
-			applyOpacityToPrivateMessageWidgets(widget, opacity);
-			lastAppliedOpacity = opacity;
+			return;
 		}
+
+		if (opacity == 0)
+		{
+			restorePrivateMessageWidgets();
+			return;
+		}
+
+		if (lastAppliedOpacity == 0)
+		{
+			final Widget container = client.getWidget(InterfaceID.PmChat.CONTAINER);
+			if (container == null)
+			{
+				return;
+			}
+			for (Widget widget : getVisiblePrivateMessageWidgets(container))
+			{
+				originalWidgetOpacities.put(widget, widget.getOpacity());
+			}
+		}
+
+		for (Map.Entry<Widget, Integer> entry : originalWidgetOpacities.entrySet())
+		{
+			final Widget widget = entry.getKey();
+			final int originalOpacity = entry.getValue();
+			if (opacity == HIDDEN_OPACITY || lastAppliedOpacity == HIDDEN_OPACITY)
+			{
+				widget.setHidden(opacity == HIDDEN_OPACITY);
+			}
+			if (opacity < HIDDEN_OPACITY)
+			{
+				widget.setOpacity(originalOpacity + (HIDDEN_OPACITY - originalOpacity) * opacity / HIDDEN_OPACITY);
+			}
+		}
+		lastAppliedOpacity = opacity;
 	}
 
 	private boolean isPrivateMessageFullyHidden(long now)
@@ -491,25 +487,19 @@ public class PrivateMessageFadePlugin extends Plugin
 		return lastActivityMillis + config.fadeDelaySeconds() * 1000L;
 	}
 
-	private void restoreWidget()
+	private void restorePrivateMessageWidgets()
 	{
-		final Widget privateChatWidget = client.getWidget(InterfaceID.PM_CHAT, 0);
-		if (privateChatWidget != null)
+		for (Map.Entry<Widget, Integer> entry : originalWidgetOpacities.entrySet())
 		{
-			restoreWidget(privateChatWidget);
+			final Widget widget = entry.getKey();
+			if (lastAppliedOpacity == HIDDEN_OPACITY)
+			{
+				widget.setHidden(false);
+			}
+			widget.setOpacity(entry.getValue());
 		}
-	}
-
-	private void restoreWidget(Widget privateChatWidget)
-	{
-		privateChatWidget.setHidden(false);
-		setPrivateMessageWidgetsHidden(privateChatWidget, false);
-		applyOpacityToPrivateMessageWidgets(privateChatWidget, 0);
-	}
-
-	private boolean isSplitChatVisible(Widget privateChatWidget)
-	{
-		return splitChatPinnedOpenByKeybind || hasVisiblePrivateMessageWidget(privateChatWidget);
+		originalWidgetOpacities.clear();
+		lastAppliedOpacity = 0;
 	}
 
 	private boolean isPrivateReplyInputOpen()
@@ -538,17 +528,6 @@ public class PrivateMessageFadePlugin extends Plugin
 
 		final String text = chatInputWidget.getText();
 		return text != null && text.contains("*");
-	}
-
-	private boolean hasExistingPrivateMessages()
-	{
-		if (client.getGameState() != GameState.LOGGED_IN)
-		{
-			return false;
-		}
-
-		final Widget privateChatWidget = client.getWidget(InterfaceID.PM_CHAT, 0);
-		return privateChatWidget != null && hasVisiblePrivateMessageWidget(privateChatWidget);
 	}
 
 	private boolean isNotificationsSuppressedByPrivateTab()
@@ -596,12 +575,6 @@ public class PrivateMessageFadePlugin extends Plugin
 			|| gameState == GameState.HOPPING;
 	}
 
-	private static void applyOpacityToWidgetTree(Widget widget, int opacity)
-	{
-		widget.setOpacity(opacity);
-		forEachChild(widget, child -> applyOpacityToWidgetTree(child, opacity));
-	}
-
 	private static boolean isPrivateMessage(ChatMessageType messageType)
 	{
 		return PRIVATE_MESSAGE_TYPES.contains(messageType);
@@ -612,114 +585,37 @@ public class PrivateMessageFadePlugin extends Plugin
 		return messageType == ChatMessageType.PRIVATECHAT || messageType == ChatMessageType.MODPRIVATECHAT;
 	}
 
-	static void setPrivateMessageWidgetsHidden(Widget privateChatWidget, boolean hidden)
+	private List<Widget> getVisiblePrivateMessageWidgets(Widget container)
 	{
-		forEachChild(privateChatWidget, widget -> setPrivateMessageWidgetHidden(widget, hidden));
-	}
-
-	static boolean hasVisiblePrivateMessageWidget(Widget privateChatWidget)
-	{
-		final boolean[] visible = new boolean[1];
-		forEachChild(privateChatWidget, widget ->
+		final List<Widget> widgets = new ArrayList<>();
+		final EnumComposition rows = client.getEnum(SPLIT_CHAT_ROWS_ENUM);
+		for (int index = 0; index < rows.size(); index++)
 		{
-			if (hasVisibleFadableWidget(widget))
+			final Widget row = client.getWidget(rows.getIntValue(index));
+			if (row == null || row.isHidden())
 			{
-				visible[0] = true;
+				continue;
 			}
-		});
 
-		return visible[0];
-	}
-
-	static void applyOpacityToPrivateMessageWidgets(Widget privateChatWidget, int opacity)
-	{
-		forEachChild(privateChatWidget, widget -> applyOpacityToPrivateMessageWidget(widget, opacity));
-	}
-
-	private static void setPrivateMessageWidgetHidden(Widget widget, boolean hidden)
-	{
-		widget.setHidden(hidden && !subtreeContainsSystemCountdown(widget));
-		forEachChild(widget, child -> setPrivateMessageWidgetHidden(child, hidden));
-	}
-
-	private static boolean hasVisibleFadableWidget(Widget widget)
-	{
-		if (!widget.isHidden() && !subtreeContainsSystemCountdown(widget))
-		{
-			return true;
-		}
-
-		final boolean[] visible = new boolean[1];
-		forEachChild(widget, child ->
-		{
-			if (child != null && hasVisibleFadableWidget(child))
+			// The split chat builder assigns this menu script only to incoming and outgoing PMs.
+			final Object[] listener = row.getOnOpListener();
+			if (listener == null || listener.length == 0 || !Integer.valueOf(PRIVATE_MESSAGE_MENU_SCRIPT).equals(listener[0]))
 			{
-				visible[0] = true;
+				continue;
 			}
-		});
 
-		return visible[0];
-	}
-
-	private static void applyOpacityToPrivateMessageWidget(Widget widget, int opacity)
-	{
-		widget.setOpacity(subtreeContainsSystemCountdown(widget) ? 0 : opacity);
-		forEachChild(widget, child -> applyOpacityToPrivateMessageWidget(child, opacity));
-	}
-
-	private static boolean subtreeContainsSystemCountdown(Widget widget)
-	{
-		if (isSystemCountdownWidget(widget))
-		{
-			return true;
-		}
-
-		final boolean[] contains = new boolean[1];
-		forEachChild(widget, child ->
-		{
-			if (subtreeContainsSystemCountdown(child))
+			widgets.add(row); // The right-click hitbox is separate from the two text widgets.
+			final int firstChild = index * WIDGETS_PER_SPLIT_CHAT_ROW;
+			for (int child = firstChild; child < firstChild + 2; child++)
 			{
-				contains[0] = true;
-			}
-		});
-
-		return contains[0];
-	}
-
-	private static boolean isSystemCountdownWidget(Widget widget)
-	{
-		final String text = widget.getText();
-		if (text == null)
-		{
-			return false;
-		}
-
-		final String normalizedText = text.toLowerCase();
-		return normalizedText.contains("system update in")
-			|| normalizedText.contains("game update in");
-	}
-
-	private static void forEachChild(Widget widget, Consumer<Widget> consumer)
-	{
-		forEachWidget(widget.getDynamicChildren(), consumer);
-		forEachWidget(widget.getStaticChildren(), consumer);
-		forEachWidget(widget.getNestedChildren(), consumer);
-	}
-
-	private static void forEachWidget(Widget[] widgets, Consumer<Widget> consumer)
-	{
-		if (widgets == null)
-		{
-			return;
-		}
-
-		for (Widget widget : widgets)
-		{
-			if (widget != null)
-			{
-				consumer.accept(widget);
+				final Widget text = container.getChild(child);
+				if (text != null && !text.isHidden())
+				{
+					widgets.add(text);
+				}
 			}
 		}
+		return widgets;
 	}
 
 	@Provides

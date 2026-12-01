@@ -9,8 +9,9 @@ import net.runelite.client.util.ColorUtil;
 
 final class PrivateMessageFadeUpdateNotice
 {
-	static final String NOTICE_ID = "1.2.0";
-	static final String MESSAGE = "Private Message Fade 1.2.0: friend login/logout notices now reset the fade timer. An optional unread alert is available in the plugin config.";
+	static final String NOTICE_ID = "1.3.0";
+	static final String MESSAGE = "Private Message Fade " + NOTICE_ID
+		+ " now fades only player PMs. Broadcasts, update countdowns, and friend login/logout notices display normally.";
 
 	private static final Color NOTICE_COLOR = new Color(160, 45, 45);
 	private static final String CONFIG_GROUP = "privatemessagefade";
