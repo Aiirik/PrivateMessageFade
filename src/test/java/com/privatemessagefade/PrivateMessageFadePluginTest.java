@@ -1,9 +1,16 @@
 package com.privatemessagefade;
 
+import java.awt.Canvas;
+import java.awt.Dimension;
+import java.awt.Graphics2D;
+import java.awt.event.InputEvent;
+import java.awt.event.KeyEvent;
+import java.awt.image.BufferedImage;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.util.concurrent.atomic.AtomicInteger;
 import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
 import net.runelite.api.EnumComposition;
@@ -14,13 +21,19 @@ import net.runelite.api.events.ScriptPostFired;
 import net.runelite.api.events.ScriptPreFired;
 import net.runelite.api.gameval.InterfaceID.PmChat;
 import net.runelite.api.gameval.VarbitID;
+import net.runelite.api.gameval.VarClientID;
+import net.runelite.api.vars.InputType;
 import net.runelite.api.widgets.Widget;
 import net.runelite.client.RuneLite;
+import net.runelite.client.config.RuneLiteConfig;
 import net.runelite.client.externalplugins.ExternalPluginManager;
+import net.runelite.client.input.KeyListener;
+import net.runelite.client.ui.overlay.components.LayoutableRenderableEntity;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 public class PrivateMessageFadePluginTest
@@ -176,6 +189,68 @@ public class PrivateMessageFadePluginTest
 	}
 
 	@Test
+	public void unreadIndicatorFollowsThePmVisibilityOverrides() throws Exception
+	{
+		final SplitChat chat = new SplitChat();
+		final PrivateMessageFadePlugin plugin = chat.createPlugin();
+		setField(plugin, "config", new PrivateMessageFadeConfig()
+		{
+			@Override
+			public boolean keepSplitChatOpenOnPrivateTab()
+			{
+				return true;
+			}
+		});
+		chat.chatView = 3;
+		chat.addRow(0, 88, "From Alice:");
+		plugin.onChatMessage(message(ChatMessageType.PRIVATECHAT));
+		setField(plugin, "lastActivityMillis", 0L);
+		plugin.onBeforeRender(new BeforeRender());
+		assertFalse(plugin.shouldShowUnreadIndicator());
+
+		final Method toggle = PrivateMessageFadePlugin.class.getDeclaredMethod("toggleSplitChat");
+		toggle.setAccessible(true);
+		toggle.invoke(plugin);
+		assertTrue(plugin.shouldShowUnreadIndicator());
+	}
+
+	@Test
+	public void toggleWithNoPmRowsPreservesUnreadMessages() throws Exception
+	{
+		final SplitChat chat = new SplitChat();
+		final PrivateMessageFadePlugin plugin = chat.createPlugin();
+		chat.addRow(0, 2064, "A game broadcast");
+		plugin.onChatMessage(message(ChatMessageType.PRIVATECHAT));
+
+		final Method toggle = PrivateMessageFadePlugin.class.getDeclaredMethod("toggleSplitChat");
+		toggle.setAccessible(true);
+		toggle.invoke(plugin);
+		assertEquals(1, plugin.getUnreadCount());
+	}
+
+	@Test
+	public void unrelatedKeysSkipClientChecksAndToggleKeyStillRespectsChatInput() throws Exception
+	{
+		final SplitChat chat = new SplitChat();
+		final PrivateMessageFadePlugin plugin = chat.createPlugin();
+		final Field keyListenerField = PrivateMessageFadePlugin.class.getDeclaredField("keyListener");
+		keyListenerField.setAccessible(true);
+		final KeyListener listener = (KeyListener) keyListenerField.get(plugin);
+		final Canvas canvas = new Canvas();
+
+		final KeyEvent unrelated = keyPress(canvas, 0, KeyEvent.VK_A, 'a');
+		listener.keyPressed(unrelated);
+		assertFalse(unrelated.isConsumed());
+		assertEquals(0, chat.gameStateReads);
+
+		chat.inputMode = InputType.PRIVATE_MESSAGE.getType();
+		final KeyEvent hotkey = keyPress(canvas, InputEvent.CTRL_DOWN_MASK, KeyEvent.VK_V, 'v');
+		listener.keyPressed(hotkey);
+		assertFalse(hotkey.isConsumed());
+		assertEquals(1, chat.gameStateReads);
+	}
+
+	@Test
 	public void movableWidgetYieldsOnlyToVisibleSplitChatNotices() throws Exception
 	{
 		final SplitChat chat = new SplitChat();
@@ -249,6 +324,17 @@ public class PrivateMessageFadePluginTest
 		assertEquals(0, login.opacity);
 		assertEquals(127, logout.opacity);
 		assertFalse(logout.hidden);
+		final int noticeModeReads = chat.noticeModeReads;
+		plugin.onBeforeRender(new BeforeRender());
+		assertEquals(noticeModeReads, chat.noticeModeReads);
+
+		plugin.onScriptPreFired(new ScriptPreFired(89));
+		assertEquals(0, logout.opacity);
+		chat.buildFriendNotice(plugin, 1, 400);
+		chat.buildFriendNotice(plugin, 2, 100);
+		plugin.onScriptPostFired(new ScriptPostFired(89));
+		plugin.onBeforeRender(new BeforeRender());
+		assertEquals(127, logout.opacity);
 
 		chat.clientCycle = 600;
 		plugin.onBeforeRender(new BeforeRender());
@@ -325,11 +411,68 @@ public class PrivateMessageFadePluginTest
 		assertEquals(0.0f, overlay.updateOpacity(2_000, 0, false), 0.0f);
 	}
 
+	@Test
+	public void movableWidgetReusesItsTitleAndRespondsToInfoboxSizeChanges() throws Exception
+	{
+		final SplitChat chat = new SplitChat();
+		final PrivateMessageFadePlugin plugin = chat.createPlugin();
+		plugin.onChatMessage(message(ChatMessageType.PRIVATECHAT));
+		plugin.onChatMessage(message(ChatMessageType.PRIVATECHAT));
+		setField(plugin, "lastActivityMillis", 0L);
+
+		final AtomicInteger infoboxSize = new AtomicInteger(30);
+		final RuneLiteConfig runeLiteConfig = new RuneLiteConfig()
+		{
+			@Override
+			public int infoBoxSize()
+			{
+				return infoboxSize.get();
+			}
+		};
+		final PrivateMessageFadeConfig overlayConfig = new PrivateMessageFadeConfig()
+		{
+			@Override
+			public int widgetSize()
+			{
+				return 30;
+			}
+		};
+		final PrivateMessageFadeWidgetOverlay overlay = new PrivateMessageFadeWidgetOverlay(plugin, overlayConfig, runeLiteConfig);
+		overlay.updateOpacity(0, 2, false);
+		final Graphics2D graphics = new BufferedImage(100, 100, BufferedImage.TYPE_INT_ARGB).createGraphics();
+		try
+		{
+			final Dimension initial = overlay.render(graphics);
+			final LayoutableRenderableEntity title = overlay.getPanelComponent().getChildren().get(0);
+			infoboxSize.set(20);
+			final Dimension resized = overlay.render(graphics);
+			assertTrue(resized.width > initial.width);
+			assertEquals(1, overlay.getPanelComponent().getChildren().size());
+			assertSame(title, overlay.getPanelComponent().getChildren().get(0));
+		}
+		finally
+		{
+			graphics.dispose();
+		}
+	}
+
 	private static ChatMessage message(ChatMessageType type)
 	{
 		final ChatMessage message = new ChatMessage();
 		message.setType(type);
 		return message;
+	}
+
+	private static KeyEvent keyPress(Canvas canvas, int modifiers, int keyCode, char keyChar)
+	{
+		return new KeyEvent(canvas, KeyEvent.KEY_PRESSED, 0, modifiers, keyCode, keyChar)
+		{
+			@Override
+			public int getExtendedKeyCode()
+			{
+				return getKeyCode();
+			}
+		};
 	}
 
 	private static PrivateMessageFadeConfig config()
@@ -363,6 +506,10 @@ public class PrivateMessageFadePluginTest
 		private int[] scriptStack = {};
 		private int clientCycle;
 		private boolean permanentFriendNotices;
+		private int chatView;
+		private int inputMode;
+		private int gameStateReads;
+		private int noticeModeReads;
 
 		private void buildFriendNotice(PrivateMessageFadePlugin plugin, int row, int messageCycle)
 		{
@@ -411,10 +558,15 @@ public class PrivateMessageFadePluginTest
 			{
 				switch (method.getName())
 				{
-					case "getGameState": return GameState.LOGGED_IN;
+					case "getGameState":
+						gameStateReads++;
+						return GameState.LOGGED_IN;
 					case "getGameCycle": return clientCycle;
-					case "getVarcIntValue": return 0;
-					case "getVarbitValue": return permanentFriendNotices && (int) args[0] == VarbitID.LOGINLOGOUT_PERMANENT ? 1 : 0;
+					case "getVarcIntValue":
+						return (int) args[0] == VarClientID.CHAT_VIEW ? chatView : inputMode;
+					case "getVarbitValue":
+						noticeModeReads++;
+						return permanentFriendNotices && (int) args[0] == VarbitID.LOGINLOGOUT_PERMANENT ? 1 : 0;
 					case "getIntStack": return scriptStack;
 					case "getIntStackSize": return scriptStack.length;
 					case "getEnum": return rowEnum;

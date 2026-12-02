@@ -23,10 +23,16 @@ public class PrivateMessageFadeWidgetOverlay extends OverlayPanel
 	private final PrivateMessageFadePlugin plugin;
 	private final PrivateMessageFadeConfig config;
 	private final RuneLiteConfig runeLiteConfig;
+	private final TitleComponent title = TitleComponent.builder().text("!").build();
+	private final Dimension panelSize = new Dimension();
+	private String titleText = "!";
+	private int titleCount;
+	private int titleSpacing;
 	private Font widgetFont;
+	private Font cachedBaseFont;
 	private int cachedBoxSize = -1;
+	private int cachedInfoboxSize = -1;
 	private boolean cachedBoldText;
-	private float cachedBaseFontSize = -1f;
 	private long fadeStartTime;
 	private float fadeStartOpacity;
 	private float targetOpacity;
@@ -45,6 +51,8 @@ public class PrivateMessageFadeWidgetOverlay extends OverlayPanel
 
 		setLayer(OverlayLayer.ABOVE_WIDGETS);
 		setPosition(OverlayPosition.ABOVE_CHATBOX_RIGHT);
+		setClearChildren(false);
+		panelComponent.getChildren().add(title);
 		addMenuEntry(RUNELITE_OVERLAY_CONFIG, OPTION_CONFIGURE, "Private message fade overlay");
 	}
 
@@ -59,29 +67,28 @@ public class PrivateMessageFadeWidgetOverlay extends OverlayPanel
 			return null;
 		}
 
-		// Build text with configurable spacing
-		final String spacing = " ".repeat(config.widgetCountSpacing());
-		final String text = plugin.shouldRenderMovableWidgetCount()
-			? "!" + spacing + currentUnreadCount
-			: "!";
+		final int displayedCount = plugin.shouldRenderMovableWidgetCount() ? currentUnreadCount : 0;
+		final int spacing = displayedCount == 0 ? 0 : config.widgetCountSpacing();
+		if (displayedCount != titleCount || spacing != titleSpacing)
+		{
+			titleText = displayedCount == 0 ? "!" : "!" + " ".repeat(spacing) + displayedCount;
+			title.setText(titleText);
+			titleCount = displayedCount;
+			titleSpacing = spacing;
+		}
 
-		final int boxSize = config.widgetSize() > 0
-			? config.widgetSize()
-			: runeLiteConfig.infoBoxSize();
+		final int infoboxSize = runeLiteConfig.infoBoxSize();
+		final int configuredSize = config.widgetSize();
+		final int boxSize = configuredSize > 0 ? configuredSize : infoboxSize;
 		final Font originalFont = graphics.getFont();
-		final Font currentWidgetFont = getWidgetFont(boxSize);
-		final int textWidth = graphics.getFontMetrics(currentWidgetFont).stringWidth(text);
-		final int preferredWidth = textWidth + TEXT_PADDING;
+		final Font currentWidgetFont = getWidgetFont(boxSize, infoboxSize);
+		final int textWidth = graphics.getFontMetrics(currentWidgetFont).stringWidth(titleText);
 
 		graphics.setFont(currentWidgetFont);
+		title.setColor(config.widgetTextColor());
 		panelComponent.setBackgroundColor(config.widgetBackgroundColor());
-		panelComponent.getChildren().add(TitleComponent.builder()
-			.text(text)
-			.color(config.widgetTextColor())
-			.preferredSize(new Dimension(preferredWidth, boxSize))
-			.build());
-
-		panelComponent.setPreferredSize(new Dimension(preferredWidth, boxSize));
+		panelSize.setSize(textWidth + TEXT_PADDING, boxSize);
+		panelComponent.setPreferredSize(panelSize);
 
 		final Composite originalComposite = graphics.getComposite();
 		try
@@ -133,23 +140,23 @@ public class PrivateMessageFadeWidgetOverlay extends OverlayPanel
 		return fadeStartOpacity + (targetOpacity - fadeStartOpacity) * progress;
 	}
 
-	private Font getWidgetFont(int boxSize)
+	private Font getWidgetFont(int boxSize, int infoboxSize)
 	{
 		final Font baseFont = runeLiteConfig.infoboxFont().getFont();
 		final boolean boldText = config.widgetBoldText();
-		final int style = boldText ? Font.BOLD : Font.PLAIN;
-		final float baseFontSize = baseFont.getSize2D();
 
 		if (widgetFont == null
 			|| cachedBoxSize != boxSize
+			|| cachedInfoboxSize != infoboxSize
 			|| cachedBoldText != boldText
-			|| cachedBaseFontSize != baseFontSize)
+			|| cachedBaseFont != baseFont)
 		{
-			final float scaledFontSize = Math.max(10f, baseFontSize * boxSize / Math.max(1f, runeLiteConfig.infoBoxSize()));
-			widgetFont = baseFont.deriveFont(style, scaledFontSize);
+			final float scaledFontSize = Math.max(10f, baseFont.getSize2D() * boxSize / Math.max(1f, infoboxSize));
+			widgetFont = baseFont.deriveFont(boldText ? Font.BOLD : Font.PLAIN, scaledFontSize);
+			cachedBaseFont = baseFont;
 			cachedBoxSize = boxSize;
+			cachedInfoboxSize = infoboxSize;
 			cachedBoldText = boldText;
-			cachedBaseFontSize = baseFontSize;
 		}
 
 		return widgetFont;

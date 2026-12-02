@@ -4,7 +4,6 @@ import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.FontMetrics;
 import java.awt.Graphics2D;
-import java.awt.Point;
 import java.awt.Rectangle;
 import javax.inject.Inject;
 import net.runelite.api.Client;
@@ -28,6 +27,9 @@ public class PrivateMessageFadeOverlay extends Overlay
 	private Font countFont;
 	private int bangFontSize = -1;
 	private int countFontSize = -1;
+	private int displayedCount;
+	private int displayedSpacing;
+	private String countText;
 
 	@Inject
 	private PrivateMessageFadeOverlay(Client client, PrivateMessageFadePlugin plugin, PrivateMessageFadeConfig config)
@@ -49,50 +51,50 @@ public class PrivateMessageFadeOverlay extends Overlay
 			return null;
 		}
 
-		final Rectangle privateTabBounds = getUsableBounds(client.getWidget(InterfaceID.Chatbox.CHAT_PRIVATE));
+		final Widget privateTab = client.getWidget(InterfaceID.Chatbox.CHAT_PRIVATE);
+		if (privateTab == null || privateTab.isHidden())
+		{
+			return null;
+		}
+		final Rectangle privateTabBounds = privateTab.getBounds();
 		if (privateTabBounds == null || privateTabBounds.isEmpty())
 		{
 			return null;
 		}
 
 		updateFonts();
-		final Font originalFont = graphics.getFont();
-		graphics.setFont(bangFont);
 
-		final FontMetrics bangMetrics = graphics.getFontMetrics();
+		final FontMetrics bangMetrics = graphics.getFontMetrics(bangFont);
 		final int x = privateTabBounds.x + privateTabBounds.width - RIGHT_PADDING + config.indicatorOffsetX();
 		final int y = privateTabBounds.y - TOP_PADDING + config.indicatorOffsetY();
 		final int baselineY = y + bangMetrics.getAscent();
-
-		graphics.setFont(originalFont);
 
 		textComponent.setColor(config.privateTabTextColor());
 		textComponent.setFont(bangFont);
 		textComponent.setText("!");
 		final int bangX = x - bangMetrics.stringWidth("!");
-		textComponent.setPosition(new Point(bangX, baselineY));
+		textComponent.setPosition(bangX, baselineY);
 		Dimension dimension = textComponent.render(graphics);
 
 		if (plugin.shouldRenderPrivateTabCount())
 		{
-			graphics.setFont(countFont);
-			final FontMetrics countMetrics = graphics.getFontMetrics();
-
-			// Build spacing dynamically based on config
-			final String spacing = " ".repeat(config.privateTabCountSpacing());
-			final String unreadCount = String.valueOf(plugin.getUnreadCount());
-			final String fullText = spacing + unreadCount;
+			final int spacing = config.privateTabCountSpacing();
+			final int unreadCount = plugin.getUnreadCount();
+			if (unreadCount != displayedCount || spacing != displayedSpacing)
+			{
+				countText = " ".repeat(spacing) + unreadCount;
+				displayedCount = unreadCount;
+				displayedSpacing = spacing;
+			}
 
 			final int countX = x + 2;
-			textComponent.setPosition(new Point(countX, baselineY));
-			textComponent.setColor(config.privateTabTextColor());
+			textComponent.setPosition(countX, baselineY);
 			textComponent.setFont(countFont);
-			textComponent.setText(fullText);
+			textComponent.setText(countText);
 			final Dimension countDimension = textComponent.render(graphics);
 			dimension = new Dimension(dimension.width + 2 + countDimension.width, Math.max(dimension.height, countDimension.height));
 		}
 
-		graphics.setFont(originalFont);
 		return dimension;
 	}
 
@@ -111,21 +113,5 @@ public class PrivateMessageFadeOverlay extends Overlay
 			countFont = new Font("SansSerif", Font.BOLD, nextCountFontSize);
 			countFontSize = nextCountFontSize;
 		}
-	}
-
-	private static Rectangle getUsableBounds(Widget widget)
-	{
-		if (widget == null)
-		{
-			return null;
-		}
-
-		final Rectangle bounds = widget.getBounds();
-		if (bounds == null || bounds.isEmpty())
-		{
-			return null;
-		}
-
-		return bounds;
 	}
 }

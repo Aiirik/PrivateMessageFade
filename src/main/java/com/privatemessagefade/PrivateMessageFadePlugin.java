@@ -101,9 +101,10 @@ public class PrivateMessageFadePlugin extends Plugin
 	private final Map<Widget, Integer> originalFriendNoticeOpacities = new IdentityHashMap<>();
 	private final Map<Integer, Integer> friendNoticeCyclesByRow = new HashMap<>();
 	private long lastActivityMillis;
-	private boolean privateReplyInputOpen;
+	private volatile boolean privateReplyInputOpen;
 	private boolean buildingSplitChat;
 	private Integer pendingFriendNoticeCycle;
+	private int lastFriendNoticeFadeCycle = -1;
 	private int unreadMessageCount;
 	private boolean pendingInitialization;
 	private int lastAppliedOpacity;
@@ -121,25 +122,31 @@ public class PrivateMessageFadePlugin extends Plugin
 		@Override
 		public void keyPressed(KeyEvent e)
 		{
-			if (client.getGameState() == GameState.LOGGED_IN
+			if (config.toggleSplitChatKeybind().matches(e)
+				&& client.getGameState() == GameState.LOGGED_IN
 				&& !privateReplyInputOpen
-				&& !shouldIgnoreHotkeys()
-				&& config.toggleSplitChatKeybind().matches(e))
+				&& !shouldIgnoreHotkeys())
 			{
 				e.consume();
 				clientThread.invoke(PrivateMessageFadePlugin.this::toggleSplitChat);
 				return;
 			}
 
-			if (!config.escClosesPrivateMessage()
-				|| e.getKeyCode() != KeyEvent.VK_ESCAPE
-				|| !privateReplyInputOpen)
+			if (e.getKeyCode() != KeyEvent.VK_ESCAPE
+				|| !privateReplyInputOpen
+				|| !config.escClosesPrivateMessage())
 			{
 				return;
 			}
 
 			e.consume();
-			clientThread.invoke(() -> client.runScript(ScriptID.MESSAGE_LAYER_CLOSE, 1, 1, 0));
+			clientThread.invoke(() ->
+			{
+				if (client.getGameState() == GameState.LOGGED_IN && isPrivateReplyInputOpen())
+				{
+					client.runScript(ScriptID.MESSAGE_LAYER_CLOSE, 1, 1, 0);
+				}
+			});
 		}
 
 		@Override
@@ -152,6 +159,7 @@ public class PrivateMessageFadePlugin extends Plugin
 	protected void startUp()
 	{
 		unreadMessageCount = 0;
+		privateReplyInputOpen = false;
 		buildingSplitChat = false;
 		friendNoticeCyclesByRow.clear();
 		pendingInitialization = true;
@@ -170,6 +178,7 @@ public class PrivateMessageFadePlugin extends Plugin
 		overlayManager.remove(widgetOverlay);
 		keyManager.unregisterKeyListener(keyListener);
 		unreadMessageCount = 0;
+		privateReplyInputOpen = false;
 		pendingInitialization = false;
 		initializeOnNextLoggedIn = false;
 		clearKeybindToggleState();
@@ -248,6 +257,7 @@ public class PrivateMessageFadePlugin extends Plugin
 			buildingSplitChat = true;
 			pendingFriendNoticeCycle = null;
 			friendNoticeCyclesByRow.clear();
+			lastFriendNoticeFadeCycle = -1;
 			// The builder can reuse a PM's widgets for a broadcast, countdown, or other notice.
 			restoreSplitChatWidgets();
 		}
@@ -288,6 +298,7 @@ public class PrivateMessageFadePlugin extends Plugin
 		final GameState currentGameState = gameStateChanged.getGameState();
 		if (shouldInitializeOnFutureLoggedIn(currentGameState))
 		{
+			privateReplyInputOpen = false;
 			buildingSplitChat = false;
 			friendNoticeCyclesByRow.clear();
 			restoreSplitChatWidgets();
@@ -332,22 +343,20 @@ public class PrivateMessageFadePlugin extends Plugin
 		{
 			return;
 		}
-
 		final int widgetId = widget.getId();
-		if (!isChatTabWidget(widgetId))
+		if (widgetId < InterfaceID.Chatbox.CHAT_ALL || widgetId > InterfaceID.Chatbox.CHAT_TRADE_FILTER
+			|| !PRIVATE_TAB_COMPONENT_IDS.contains(widgetId))
 		{
 			return;
 		}
 
-		final boolean clickedPrivateTab = isPrivateTabWidget(widgetId);
-		if (clickedPrivateTab && config.privateTabClickMarksRead())
+		if (config.privateTabClickMarksRead())
 		{
 			clearUnreadMessages();
 		}
 
-		if (clickedPrivateTab && config.openSplitChatOnPrivateTab())
+		if (config.openSplitChatOnPrivateTab())
 		{
-			clearKeybindToggleState();
 			resetActivity();
 		}
 	}
@@ -364,7 +373,7 @@ public class PrivateMessageFadePlugin extends Plugin
 		return unreadMessageCount > 0
 			&& !privateReplyInputOpen
 			&& !isNotificationsSuppressedByPrivateTab()
-			&& isPrivateMessageFullyHidden(System.currentTimeMillis());
+			&& getPrivateMessageOpacity(System.currentTimeMillis()) == HIDDEN_OPACITY;
 	}
 
 	boolean shouldShowPrivateTabIndicator()
@@ -431,7 +440,8 @@ public class PrivateMessageFadePlugin extends Plugin
 			return 0;
 		}
 
-		return getFadeOpacity(now - getHideAtMillis(), getFadeDurationMillis());
+		final long elapsedMillis = now - lastActivityMillis - config.fadeDelaySeconds() * 1000L;
+		return elapsedMillis < 0 ? 0 : getFadeOpacity(elapsedMillis, getFadeDurationMillis());
 	}
 
 	private static int getFadeOpacity(long elapsedMillis, long fadeDurationMillis)
@@ -455,7 +465,7 @@ public class PrivateMessageFadePlugin extends Plugin
 		}
 
 		final Widget container = client.getWidget(InterfaceID.PmChat.CONTAINER);
-		if (container == null)
+		if (container == null || container.isHidden())
 		{
 			return;
 		}
@@ -465,6 +475,11 @@ public class PrivateMessageFadePlugin extends Plugin
 			splitChatPinnedOpenByKeybind = false;
 			splitChatManuallyHiddenByKeybind = true;
 			applyPrivateMessageOpacity(HIDDEN_OPACITY);
+			return;
+		}
+
+		if (originalWidgetOpacities.isEmpty())
+		{
 			return;
 		}
 
@@ -513,18 +528,23 @@ public class PrivateMessageFadePlugin extends Plugin
 		{
 			return;
 		}
+		final int currentCycle = client.getGameCycle();
+		if (currentCycle == lastFriendNoticeFadeCycle)
+		{
+			return;
+		}
 		final Widget container = client.getWidget(InterfaceID.PmChat.CONTAINER);
 		if (container == null || container.isHidden())
 		{
 			return;
 		}
+		lastFriendNoticeFadeCycle = currentCycle;
 
 		final int permanent = client.getVarbitValue(VarbitID.LOGINLOGOUT_PERMANENT);
 		final int noticeMode = permanent == 0 ? client.getVarbitValue(VarbitID.LOGINLOGOUT_SETTING) : permanent;
 		final long lifetime = noticeMode == 0 ? TEMPORARY_NOTICE_LIFETIME_MS : Long.MAX_VALUE;
 		final long fadeDuration = Math.min(getFadeDurationMillis(), lifetime);
 		final long fadeAt = Math.min(config.fadeDelaySeconds() * 1000L, lifetime - fadeDuration);
-		final int currentCycle = client.getGameCycle();
 		for (Map.Entry<Integer, Integer> notice : friendNoticeCyclesByRow.entrySet())
 		{
 			final Widget text = container.getChild(notice.getKey() * WIDGETS_PER_SPLIT_CHAT_ROW);
@@ -551,16 +571,6 @@ public class PrivateMessageFadePlugin extends Plugin
 	private long getFadeDurationMillis()
 	{
 		return config.enableFadeEffect() ? Math.max(1L, config.fadeDurationSeconds() * 1000L) : 0;
-	}
-
-	private boolean isPrivateMessageFullyHidden(long now)
-	{
-		return getFadeOpacity(now - getHideAtMillis(), getFadeDurationMillis()) == HIDDEN_OPACITY;
-	}
-
-	private long getHideAtMillis()
-	{
-		return lastActivityMillis + config.fadeDelaySeconds() * 1000L;
 	}
 
 	private void restorePrivateMessageWidgets()
@@ -601,13 +611,15 @@ public class PrivateMessageFadePlugin extends Plugin
 
 	private boolean shouldIgnoreHotkeys()
 	{
-		final int inputType = client.getVarcIntValue(VarClientID.MESLAYERMODE);
-		final String chatInput = client.getVarcStrValue(VarClientID.CHATINPUT);
-		return inputType != InputType.NONE.getType()
+		if (client.getVarcIntValue(VarClientID.MESLAYERMODE) != InputType.NONE.getType()
 			|| client.getVarcIntValue(VarClientID.WORLDMAP_SEARCHING) != 0
-			|| client.getFocusedInputFieldWidget() != null
-			|| (chatInput != null && !chatInput.isEmpty())
-			|| isPublicChatInputOpen();
+			|| client.getFocusedInputFieldWidget() != null)
+		{
+			return true;
+		}
+
+		final String chatInput = client.getVarcStrValue(VarClientID.CHATINPUT);
+		return (chatInput != null && !chatInput.isEmpty()) || isPublicChatInputOpen();
 	}
 
 	private boolean isPublicChatInputOpen()
@@ -629,22 +641,12 @@ public class PrivateMessageFadePlugin extends Plugin
 
 	private boolean shouldKeepSplitChatOpenOnPrivateTab()
 	{
-		return isPrivateTabSelected() && config.keepSplitChatOpenOnPrivateTab();
+		return config.keepSplitChatOpenOnPrivateTab() && isPrivateTabSelected();
 	}
 
 	private boolean isPrivateTabSelected()
 	{
 		return client.getVarcIntValue(VarClientID.CHAT_VIEW) == CHAT_VIEW_PRIVATE;
-	}
-
-	private boolean isChatTabWidget(int widgetId)
-	{
-		return widgetId >= InterfaceID.Chatbox.CHAT_ALL && widgetId <= InterfaceID.Chatbox.CHAT_TRADE_FILTER;
-	}
-
-	private boolean isPrivateTabWidget(int widgetId)
-	{
-		return PRIVATE_TAB_COMPONENT_IDS.contains(widgetId);
 	}
 
 	private void clearUnreadMessages()
